@@ -105,6 +105,35 @@ def _run_kimi(prompt: str, session_id: str | None = None, max_steps: int = 10) -
     }
 
 
+def _compress_messages(messages: list[dict], max_turns: int = 30) -> list[dict]:
+    """Trim conversation history to avoid overwhelming the CLI context window.
+
+    Keeps system prompts and the most recent `max_turns` messages.
+    Drops older turns silently — Hermes already compresses upstream,
+    this is a last-resort safety cap before the prompt hits Kimi.
+    """
+    if len(messages) <= max_turns:
+        return messages
+
+    system_msgs = [m for m in messages if m.get("role") == "system"]
+    other_msgs = [m for m in messages if m.get("role") != "system"]
+
+    # Keep only the latest max_turns non-system messages.
+    trimmed = other_msgs[-max_turns:]
+
+    # If we truncated, inject a tiny marker so the model knows context was cut.
+    if len(other_msgs) > max_turns:
+        trimmed.insert(
+            0,
+            {
+                "role": "user",
+                "content": f"[Earlier conversation ({len(other_msgs) - max_turns} turns) was truncated for brevity. Continue from here.]",
+            },
+        )
+
+    return system_msgs + trimmed
+
+
 def _messages_to_prompt(messages: list[dict]) -> str:
     """Flatten an OpenAI messages array into a single string for `kimi -p`."""
     parts = []
@@ -135,6 +164,7 @@ async def chat_completions(request: Request):
     stream = body.get("stream", False)
     model = body.get("model", DEFAULT_MODEL)
 
+    messages = _compress_messages(messages)
     prompt = _messages_to_prompt(messages)
     result = await asyncio.to_thread(_run_kimi, prompt)
 
